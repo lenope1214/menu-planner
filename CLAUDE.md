@@ -21,7 +21,7 @@ Gemini API로 생성하고, 비즈니스 규칙을 코드로 2차 검증한다. 
 | `history.py` | 과거 실제 식단 기록 저장/조회, 통계, 프롬프트 블록, 엑셀 가져오기 |
 | `history_window.py` | 과거 식단 입력 창(한 행 = 하루, 중식 6칸 + 석식 6칸) |
 | `store.py` | 메뉴 풀·조건·설정 영속화(JSON) + 일시정지 상태 + GitHub 동기화 |
-| `tests/` | 회귀 테스트(pytest) — 규칙 검증·조건 해석·엑셀 서식·과거 기록·충돌 점검 |
+| `tests/` | 회귀 테스트(pytest) — 규칙 검증·조건 해석·엑셀 서식·과거 기록·충돌 점검·모델 오류 대응 |
 | `.github/workflows/build-windows.yml` | 테스트 통과 후 Windows 단일 `.exe` 자동 빌드(PyInstaller) |
 
 ## 개발 환경
@@ -132,6 +132,11 @@ pytest tests/test_exporters.py -v
 - Gemini 모델: `menu_planner.DEFAULT_MODEL`(현재 `gemini-3.6-flash`) 한 곳에서만 정의.
   Gemini 2.5 계열은 신규 사용자 지원 종료(404). 모델이 은퇴/할당량 초과(429)면
   `MODEL_FALLBACKS` 로 자동 대체하므로, 교체 시 이 상수들만 수정하면 된다.
+  서버 혼잡(503 UNAVAILABLE)은 모델이 막힌 게 아니라 일시적이라 **따로 판정한다**
+  (`_is_overloaded`). 같은 모델로 `OVERLOAD_WAIT_SEC` 부터 2배씩 늘려 가며
+  `OVERLOAD_RETRIES` 회 기다렸다 부르고, 그래도 안 되면 다음 모델로 넘어간다.
+  이 둘을 한 판정으로 합치지 말 것 — 429는 기다려도 안 풀리고, 503은 모델을
+  바꿔도 안 풀린다.
   GUI/CLI가 고를 수 있는 목록은 `list_available_models()` 가 API 에서 받아오고,
   조회 전·실패 시에만 `MODEL_CHOICES`/`MODEL_FALLBACKS` 를 쓴다.
   Pro 계열은 무료 API 키에 할당량이 없어 429가 난다(유료 키 전용)

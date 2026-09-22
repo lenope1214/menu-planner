@@ -23,6 +23,7 @@ import calendar
 import os
 import re
 import sys
+import time
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Iterable
@@ -67,6 +68,24 @@ def _is_model_unavailable(exc: Exception) -> bool:
     msg = str(exc)
     return ("NOT_FOUND" in msg or "RESOURCE_EXHAUSTED" in msg
             or "no longer available" in msg or "404" in msg or "429" in msg)
+
+
+def _is_overloaded(exc: Exception) -> bool:
+    """모델이 막힌 게 아니라 '지금 붐빈다'(503)라서 기다리면 풀릴 오류인가.
+
+    503 UNAVAILABLE("This model is currently experiencing high demand")은
+    구글 쪽 일시 혼잡이다. 모델을 바꾸는 것보다 잠깐 기다렸다 같은 모델로
+    다시 부르는 쪽이 맞아서, _is_model_unavailable 과 따로 판정한다.
+    """
+    msg = str(exc)
+    low = msg.lower()
+    return ("UNAVAILABLE" in msg or "503" in msg
+            or "overloaded" in low or "high demand" in low)
+
+
+# 503(혼잡) 때 같은 모델로 더 시도할 횟수와 첫 대기 시간(초). 대기는 시도마다 2배.
+OVERLOAD_RETRIES = 2
+OVERLOAD_WAIT_SEC = 5
 
 
 # ----------------------------------------------------------------------------
@@ -408,6 +427,7 @@ def generate_menu(
     paused: 일시정지 메뉴(프롬프트에 사용 금지로 명시).
     history_block: 과거 실제 식단 기록(history.prompt_block()).
     지정 모델이 지원 종료/할당량 초과면 MODEL_FALLBACKS 로 자동 대체한다.
+    서버 혼잡(503)이면 먼저 같은 모델로 대기 후 재시도하고, 그래도 안 되면 대체한다.
     """
     # 신규 google-genai SDK 사용 (from google import genai)
     from google import genai
@@ -434,22 +454,33 @@ def generate_menu(
     chain = _model_chain(model)
     last_exc: Exception | None = None
     for i, name in enumerate(chain):
-        try:
-            response = client.models.generate_content(
-                model=name, contents=contents, config=config,
-            )
-            return (response.text or "").strip()
-        except Exception as exc:  # noqa: BLE001
-            if not _is_model_unavailable(exc):
-                raise  # 네트워크/키 오류 등은 모델을 바꿔도 소용없다
-            last_exc = exc
-            if i + 1 < len(chain) and progress:
-                progress(f"{name} 사용 불가 → {chain[i + 1]} 모델로 다시 시도합니다")
+        # 혼잡(503)이면 같은 모델로 잠깐 기다렸다 다시 — 그래도 안 되면 다음 모델로
+        for attempt in range(OVERLOAD_RETRIES + 1):
+            try:
+                response = client.models.generate_content(
+                    model=name, contents=contents, config=config,
+                )
+                return (response.text or "").strip()
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+                if _is_overloaded(exc) and attempt < OVERLOAD_RETRIES:
+                    wait = OVERLOAD_WAIT_SEC * (2 ** attempt)
+                    if progress:
+                        progress(f"{name} 서버가 붐벼요. {wait}초 뒤 다시 시도할게요 "
+                                 f"({attempt + 1}/{OVERLOAD_RETRIES})")
+                    time.sleep(wait)
+                    continue
+                if _is_overloaded(exc) or _is_model_unavailable(exc):
+                    break          # 이 모델은 접고 다음 모델로
+                raise              # 네트워크/키 오류 등은 모델을 바꿔도 소용없다
+        if i + 1 < len(chain) and progress:
+            progress(f"{name} 로는 안 되네요 → {chain[i + 1]} 모델로 바꿔 시도합니다")
 
     raise RuntimeError(
-        "사용할 수 있는 Gemini 모델이 없습니다.\n"
+        "식단표를 만들지 못했어요.\n"
         f"시도한 모델: {', '.join(chain)}\n"
-        "API 키의 사용량 한도를 넘었거나, 모델이 모두 지원 종료되었을 수 있어요.\n"
+        "모든 모델이 붐비거나(503), 사용량 한도를 넘었거나(429), 지원이 끝난 "
+        "모델일 수 있어요. 잠시 뒤 다시 시도해 보세요.\n"
         f"(마지막 오류: {last_exc})"
     )
 
