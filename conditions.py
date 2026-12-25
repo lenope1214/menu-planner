@@ -13,6 +13,8 @@
 - menu_section: {"type","menu","section"("중식"/"석식")}
 - menu_weekday: {"type","menu","weekdays":["일", ...]}  # 그 요일에만 편성
 - category_max: {"type","category"("생선류"),"max"}
+- main_adjacent: {"type"}                 # 바로 앞뒤 끼니에 같은 메인 금지
+- main_not_day: {"type","menu","day"}     # 매달 그 날짜의 메인으로 쓰지 않음
 """
 
 from __future__ import annotations
@@ -24,7 +26,11 @@ import re
 FISH_KEYWORDS = ("고등어", "조기", "굴비", "가자미", "가재미", "열기", "임연수", "갈치", "삼치")
 CATEGORIES = {"생선류": FISH_KEYWORDS}
 
-TYPES = ["text", "menu_count", "menu_section", "menu_weekday", "menu_gap", "category_max"]
+TYPES = ["text", "menu_count", "menu_section", "menu_weekday", "menu_gap", "category_max",
+         "main_adjacent", "main_not_day"]
+
+# 프롬프트에는 싣지 않고 코드(validate + menu_planner.repair_menu)로만 지키는 종류
+CODE_ONLY_TYPES = ("main_adjacent", "main_not_day")
 TYPE_LABELS = {
     "text": "서술형 (문장으로 쓰기)",
     "menu_count": "메뉴 월 횟수",
@@ -32,6 +38,8 @@ TYPE_LABELS = {
     "menu_weekday": "메뉴 요일 제한",
     "menu_gap": "같은 메뉴 최소 간격",
     "category_max": "생선류 월 최대",
+    "main_adjacent": "같은 메인 연달아 금지",
+    "main_not_day": "특정 날짜 메인 금지",
 }
 OPS = {"<=": "이하", "==": "정확히", ">=": "이상"}
 
@@ -140,6 +148,10 @@ def to_text(c: dict) -> str:
         return f"{c['menu']} 최소 {c['days']}일 간격"
     if t == "category_max":
         return f"{c['category']} 월 최대 {c['max']}회"
+    if t == "main_adjacent":
+        return "같은 메인은 바로 앞뒤 끼니에 연달아 내지 않음"
+    if t == "main_not_day":
+        return f"매달 {c['day']}일 메인으로 {c['menu']} 금지"
     return str(c)
 
 
@@ -197,6 +209,26 @@ def _weekdays_of(s: str) -> list[str]:
     return [w for w in WEEKDAYS if w in found]
 
 
+# '같은 메인메뉴는 붙어서 나오지 않는다'
+_ADJ_RE = re.compile(r"^같은\s*메인\s*(?:메뉴|요리)?\s*(?:은|는|이|가|을|를)?\s*"
+                     r"(?:서로\s*)?(?:붙어|붙여|연달아|연속|이어서)")
+_NEG_RE = re.compile(r"않|안\s|안\s*(?:된|돼|되)|말|마라|금지|빼|못")
+# '1일은 메인메뉴를 돈까스로 두지 않는다'
+_NOT_DAY_RE = re.compile(r"^(?:매달\s*|매월\s*)?(\d{1,2})일(?:에는|에|은|날은)?\s*"
+                         r"메인\s*(?:메뉴|요리)?\s*(?:를|을|은|는|로|으로)?\s*"
+                         r"([가-힣A-Za-z0-9]{2,}?)(?:으로|로|을|를|은|는)?\s+(.*)$", re.S)
+
+
+def _parse_main_rule(s: str) -> list[dict]:
+    """메인 자리에 대한 금지 문장(연달아 금지 / 특정 날짜 금지). 아니면 빈 리스트."""
+    if _ADJ_RE.match(s) and _NEG_RE.search(s):
+        return [{"type": "main_adjacent"}]
+    m = _NOT_DAY_RE.match(s)
+    if m and 1 <= int(m.group(1)) <= 31 and _NEG_RE.search(m.group(3)):
+        return [{"type": "main_not_day", "menu": m.group(2), "day": int(m.group(1))}]
+    return []
+
+
 def parse_text(sentence: str) -> list[dict]:
     """서술형 문장에서 알아들은 조건들을 뽑는다(못 알아들으면 빈 리스트).
 
@@ -206,6 +238,9 @@ def parse_text(sentence: str) -> list[dict]:
     s = (sentence or "").strip()
     if not s:
         return []
+    rule = _parse_main_rule(s)
+    if rule:
+        return rule
     menu, body = _split_menu(s)   # 규칙은 메뉴 이름 뒤쪽에서만 찾는다
     if not menu:
         return []
@@ -257,6 +292,7 @@ def parse_text(sentence: str) -> list[dict]:
 
 
 def conditions_prompt(conds: list[dict]) -> str:
+    conds = [c for c in conds or [] if c.get("type") not in CODE_ONLY_TYPES]
     if not conds:
         return ""
     lines = "\n".join(f"{i}. {to_text(c)}" for i, c in enumerate(conds, start=1))
@@ -334,6 +370,23 @@ def validate(meals, conds: list[dict], year: int | None = None,
             if len(hit) > c["max"]:
                 errors.append(f"{to_text(c)} (현재 {len(hit)}회: {_where(hit, 8)})")
                 blame(hit[c["max"]:], lambda it, kws=kws: any(k in it for k in kws))
+        elif t == "main_adjacent":
+            # 끼니 순서: 1일 중식 → 1일 석식 → 2일 중식 …  이름은 완전 일치로만 본다
+            # (부분 일치로 보면 ‘수육’과 ‘탕수육’이 같은 메뉴가 된다).
+            at = {(_day(m.date_label), m.section): m for m in meals if m.main}
+            for (d, sec), a in sorted(at.items(), key=lambda kv: (kv[0][0], kv[0][1] == "석식")):
+                b = at.get((d, "석식") if sec == "중식" else (d + 1, "중식"))
+                if b is not None and a.main == b.main:
+                    errors.append(f"{to_text(c)} ('{a.main}': {_where([a, b])})")
+                    if culprits is not None:      # 어느 쪽을 바꿔도 풀린다(뒤쪽 먼저)
+                        culprits.extend((m.section, m.date_label, m.main) for m in (b, a))
+        elif t == "main_not_day":
+            bad = [m for m in meals
+                   if _day(m.date_label) == c["day"] and item_has(c["menu"], m.main)]
+            if bad:
+                errors.append(f"{to_text(c)} (위반 {len(bad)}건: {_where(bad)})")
+                if culprits is not None:
+                    culprits.extend((m.section, m.date_label, m.main) for m in bad)
     return errors
 
 

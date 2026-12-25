@@ -445,7 +445,7 @@ def check_conflicts(pool: dict, conds: list[dict], pool_only: bool) -> list[str]
     # 조건은 반찬·국에도 걸 수 있으므로 세 갈래 이름을 모두 본다
     live_names = main_names + list(live["sides"]) + list(live["soups"])
     for c in conds:
-        mn = c.get("menu")
+        mn = c.get("menu") if c.get("type") != "main_not_day" else None   # 금지 조건은 없어도 된다
         if mn and not any(cond_mod.name_matches(mn, n) for n in live_names) \
                 and not any(cond_mod.name_matches(mn, n) for n in all_paused):
             errors.append(f"조건 ‘{cond_mod.to_text(c)}’의 메뉴가 풀에 없습니다 "

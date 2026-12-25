@@ -184,3 +184,42 @@ def test_요일_조건은_표기가_아니라_실제_달력으로_본다():
 def test_조건_블록은_우선순위를_밝힌다():
     block = cond.conditions_prompt(cond.default_conditions())
     assert "우선" in block and "1. " in block
+
+
+# ---- 메인 자리 금지 조건(코드로만 지킨다) ----
+
+ADJ = {"type": "main_adjacent"}
+NOT1 = {"type": "main_not_day", "menu": "돈까스", "day": 1}
+
+
+def test_메인_금지_문장을_조건으로_바꾼다():
+    assert cond.parse_text("같은 메인메뉴는 붙어서 나오지 않는다. 예를들면 2일 중식에 돈까스가 나왔으면 "
+                           "1일 석식과 2일 석식으로 돈까스가 나오면 안 됨") == [ADJ]
+    assert cond.parse_text("1일은 메인메뉴를  돈까스로  두지 않는다") == [NOT1]
+    # 금지가 아니거나 다른 뜻인 문장은 건드리지 않는다
+    assert cond.parse_text("1일은 메인메뉴를 돈까스로 해줘") == []
+    assert cond.parse_text("1일 중식에 돈까스면 1일 석식은 돈까스면 안된다.") == []
+
+
+def test_같은_메인이_앞뒤_끼니에_붙으면_잡는다():
+    def errs(l1, d1, l2, d2):
+        t = text(lunch=[line("7/1(수)", l1), line("7/2(목)", l2)],
+                 dinner=[line("7/1(수)", d1), line("7/2(목)", d2)])
+        return cond.validate(parse_menu_text(t), [ADJ])
+    assert len(errs("카레", "카레", "짜장", "수육")) == 1      # 같은 날 중식·석식
+    assert len(errs("카레", "짜장", "짜장", "수육")) == 1      # 석식 → 다음 날 중식
+    assert errs("카레", "짜장", "카레", "짜장") == []           # 한 끼 건너면 괜찮다
+    assert errs("수육", "탕수육", "카레", "짜장") == []         # 이름이 다르면 다른 메뉴
+
+
+def test_특정_날짜_메인_금지():
+    t = text(lunch=[line("7/1(수)", "치즈돈까스"), line("7/2(목)", "돈까스")],
+             dinner=[line("7/1(수)", "카레"), line("7/11(토)", "돈까스")])
+    errs = cond.validate(parse_menu_text(t), [NOT1])
+    assert len(errs) == 1 and "중식 7/1(수)" in errs[0] and "7/2" not in errs[0]
+
+
+def test_코드로만_지키는_조건은_프롬프트에_싣지_않는다():
+    assert cond.conditions_prompt([ADJ, NOT1]) == ""
+    p = cond.conditions_prompt([ADJ, {"type": "menu_gap", "menu": "쭈꾸미", "days": 7}])
+    assert "쭈꾸미" in p and "연달아" not in p

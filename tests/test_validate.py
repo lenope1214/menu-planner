@@ -314,3 +314,15 @@ def test_피할_첫날_메인이_프롬프트에_실리고_풀_순서는_섞인�
     orders = {tuple(d.name for d in mp.shuffled_pool(pool).mains) for _ in range(8)}
     assert len(orders) > 1
     assert sorted(d.name for d in mp.shuffled_pool(pool).mains) == sorted(d.name for d in pool.mains)
+
+
+def test_연달은_메인과_1일_금지_메인을_직접_바꿔_넣는다():
+    conds = [{"type": "main_adjacent"}, {"type": "main_not_day", "menu": "돈까스", "day": 1}]
+    t = text(lunch=[line("7/1(수)", "돈까스"), line("7/2(목)", "카레")],
+             dinner=[line("7/1(수)", "카레"), line("7/2(목)", "카레")])
+    for _ in range(5):
+        fixed, errs = mp.repair_menu(t, pool=_pool(), conditions=conds)
+        assert errs == []
+        l1, l2, d1, d2 = [m.main for m in mp.parse_menu_text(fixed)]
+        assert "돈까스" not in (l1, d1)
+        assert l1 != d1 and d1 != l2 and l2 != d2

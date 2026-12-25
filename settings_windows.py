@@ -577,6 +577,15 @@ class _ConditionForm:
             self.v_max = StringVar(value=str(c.get("max", 4)))
             labeled("카테고리", OptionMenu(self.fields, self.v_cat, *cond_mod.CATEGORIES))
             labeled("월 최대", Entry(self.fields, textvariable=self.v_max, font=_f(12)))
+        elif t == "main_adjacent":
+            Label(self.fields, text="같은 메인을 바로 앞뒤 끼니에 내지 않습니다.\n"
+                                    "예) 1일 석식이 돈까스면 1일 중식·2일 중식은 다른 메인",
+                  font=_f(12), bg=PANEL_BG, justify="left").pack(anchor="w", pady=(6, 0))
+        elif t == "main_not_day":
+            self.v_menu = StringVar(value=c.get("menu", ""))
+            self.v_day = StringVar(value=str(c.get("day", 1)))
+            labeled("메인 이름", Entry(self.fields, textvariable=self.v_menu, font=_f(12)))
+            labeled("이 날짜에는 내지 않기(일)", Entry(self.fields, textvariable=self.v_day, font=_f(12)))
 
     def _int(self, var, name):
         s = var.get().strip()
@@ -618,7 +627,7 @@ class _ConditionForm:
             self.win.destroy()
             return
 
-        if t in ("menu_count", "menu_section", "menu_gap"):
+        if t in ("menu_count", "menu_section", "menu_weekday", "menu_gap", "main_not_day"):
             menu = self.v_menu.get().strip()
             if not menu:
                 messagebox.showwarning("확인", "메뉴 이름을 입력하세요.", parent=self.win)
@@ -649,6 +658,14 @@ class _ConditionForm:
                 return
             out["category"] = self.v_cat.get()
             out["max"] = n
+        elif t == "main_not_day":
+            n = self._int(self.v_day, "날짜")
+            if n is None:
+                return
+            if not 1 <= n <= 31:
+                messagebox.showwarning("확인", "날짜는 1~31 사이로 입력하세요.", parent=self.win)
+                return
+            out["day"] = n
         self.result = out
         self.win.destroy()
 

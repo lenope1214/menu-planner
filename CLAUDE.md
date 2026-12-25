@@ -71,8 +71,12 @@ pytest tests/test_exporters.py -v
 ## 조건(conditions.py)
 
 - 종류: `text`(서술형) / `menu_count` / `menu_section` / `menu_weekday`(요일 제한)
-  / `menu_gap` / `category_max`. 새 종류를 넣을 땐 `TYPE_LABELS` · `to_text` ·
+  / `menu_gap` / `category_max` / `main_adjacent`(같은 메인 연달아 금지)
+  / `main_not_day`(특정 날짜 메인 금지). 새 종류를 넣을 땐 `TYPE_LABELS` · `to_text` ·
   `validate` · `_ConditionForm._build_fields` · `_ok` 다섯 곳을 함께 고친다.
+- `main_adjacent`·`main_not_day` 는 **코드로만 지킨다**(`CODE_ONLY_TYPES`). 프롬프트의 조건
+  목록에는 싣지 않고 `validate` 가 잡아 `repair_menu` 가 바꾼다. 연달아 금지는 이름 완전 일치로
+  본다(‘수육’≠‘탕수육’).
 - **서술형**: `parse_text()` 가 문장을 아는 형태로 바꿔 주면 구조화 조건으로
   저장돼 코드 검증까지 걸린다(권장). 못 알아들으면 `{"type":"text"}` 로 문장을
   그대로 두고 프롬프트에만 싣는다 — 이건 자동 검사가 안 되므로 목록에 ✎ 로 표시.
