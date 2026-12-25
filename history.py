@@ -263,6 +263,32 @@ def recent_tail(year: int, month: int, days: int = TAIL_DAYS,
     return out
 
 
+FIRST_DAY_MONTHS = 3     # '달 첫날 메인'을 겹치지 않게 볼 최근 개월 수
+
+
+def first_day_mains(year: int, month: int, months: int = FIRST_DAY_MONTHS,
+                    h: dict | None = None) -> dict[str, list[str]]:
+    """대상 월 직전 몇 달이 각 끼니를 어떤 메인으로 시작했는지. {"중식": [...], "석식": [...]}.
+
+    모델은 과거 기록을 그대로 따라 하려는 경향이 있어, 기록의 달 첫날 메인(예: 제육볶음)을
+    매달 1일에 또 넣는다. 그걸 막으려고 프롬프트·검증에 넘긴다.
+    """
+    h = load() if h is None else h
+    first = date(year, month, 1)
+    keys = [k for k in sorted(h)
+            if (p := parse_mkey(k)) and date(p[0], p[1], 1) < first and h.get(k)]
+    out: dict[str, list[str]] = {s: [] for s in SECTIONS}
+    for k in keys[-months:]:
+        y2, m2 = parse_mkey(k)
+        md = get_month(y2, m2, h)
+        for sec in SECTIONS:
+            day = next((d for d in sorted(md.meals) if md.has_meal(d, sec)
+                        and md.get(d, sec)[IDX_MAIN]), None)
+            if day is not None and md.get(day, sec)[IDX_MAIN] not in out[sec]:
+                out[sec].append(md.get(day, sec)[IDX_MAIN])
+    return out
+
+
 # ----------------------------------------------------------------------------
 # 프롬프트 블록
 # ----------------------------------------------------------------------------

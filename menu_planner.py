@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import calendar
 import os
+import random
 import re
 import sys
 from dataclasses import dataclass, field
@@ -311,7 +312,7 @@ def build_user_prompt(plan: MonthPlan, pool: MenuPool | None = None, correction:
                       conditions: list | None = None, pool_only: bool = False,
                       examples: list | None = None,
                       paused: list[str] | None = None, history_block: str = "",
-                      previous: str = "") -> str:
+                      previous: str = "", avoid_first: dict | None = None) -> str:
     """달력 골격 + 허용 메뉴 풀 + 규칙/조건 + 예시(few-shot)를 담은 사용자 프롬프트.
 
     correction: 직전 결과의 위반 목록(있으면 재생성 보정 지시로 덧붙임).
@@ -354,6 +355,15 @@ def build_user_prompt(plan: MonthPlan, pool: MenuPool | None = None, correction:
             + ", ".join(paused)
         )
     hist_block = ("\n\n" + history_block) if history_block else ""
+    first_block = ""
+    first_names = _first_day_names(avoid_first)
+    if first_names:
+        first_block = (
+            "\n\n[달 첫날 메인 — 지난달들과 다르게 시작]\n"
+            "최근 식단이 아래 메인으로 달을 시작했습니다. 이번 달 첫날에는 중식·석식 모두 "
+            "이 메인들을 쓰지 말고 다른 메인으로 시작하세요(매달 같은 메뉴로 시작하지 않게).\n"
+            "· 첫날 메인으로 쓰지 말 것: " + ", ".join(first_names)
+        )
     return (
         f"{FEWSHOT_EXAMPLE}\n"
         f"위 형식을 그대로 따라 '{plan.title}' 식단표를 생성하세요.\n\n"
@@ -364,7 +374,7 @@ def build_user_prompt(plan: MonthPlan, pool: MenuPool | None = None, correction:
         f"난이도 낮은 메뉴로 배치하세요.\n\n"
         f"{render_template_hint(plan)}\n\n"
         f"기본 규칙(6개 메뉴/김치류 1개/같은 메인 4일 이내 금지)을 반드시 지키세요."
-        f"{cond_block}{fix_block}"
+        f"{first_block}{cond_block}{fix_block}"
     )
 
 
@@ -407,6 +417,28 @@ def list_available_models(api_key: str | None = None) -> list[str]:
         return list(MODEL_FALLBACKS)
 
 
+def _first_day_names(avoid_first: dict | None) -> list[str]:
+    """avoid_first({"중식": […], "석식": […]})의 이름을 한 목록으로(중복 제거, 순서 유지).
+
+    끼니별로 따로 보면 점심에서 밀려난 메인이 그대로 저녁 첫날로 옮겨 가므로,
+    첫날은 중식·석식 모두 같은 목록을 피한다.
+    """
+    out: list[str] = []
+    for names in (avoid_first or {}).values():
+        for n in names or []:
+            if n and n not in out:
+                out.append(n)
+    return out
+
+
+def shuffled_pool(pool: MenuPool, rng: random.Random | None = None) -> MenuPool:
+    """메인·반찬·국 순서를 섞은 사본(원본은 그대로)."""
+    r = rng or random
+    return MenuPool(mains=r.sample(list(pool.mains), len(pool.mains)),
+                    sides=r.sample(list(pool.sides), len(pool.sides)),
+                    soups=r.sample(list(pool.soups), len(pool.soups)))
+
+
 def generate_menu(
     year: int,
     month: int,
@@ -423,6 +455,7 @@ def generate_menu(
     history_block: str = "",
     progress=None,
     previous: str = "",
+    avoid_first: dict | None = None,
 ) -> str:
     """연/월을 받아 Gemini 를 호출하고 식단표 텍스트를 반환한다.
 
@@ -443,11 +476,15 @@ def generate_menu(
     plan = build_month_plan(year, month, closed_days=closed_days)
     client = genai.Client(api_key=api_key)
 
+    # 풀 목록 순서를 매번 섞는다 — 모델은 목록 앞쪽 메뉴부터 집는 버릇이 있어,
+    # 순서가 늘 같으면 매달 같은 메뉴로 시작하고 같은 조합이 되풀이된다.
+    pool = shuffled_pool(pool or default_pool())
+
     contents = build_user_prompt(plan, pool=pool, correction=correction,
                                  conditions=conditions, pool_only=pool_only,
                                  examples=examples,
                                  paused=paused, history_block=history_block,
-                                 previous=previous)
+                                 previous=previous, avoid_first=avoid_first)
     config = types.GenerateContentConfig(
         # 데이터 정형성을 위한 System Instruction 설정 부분
         system_instruction=SYSTEM_INSTRUCTION,
@@ -495,6 +532,7 @@ def generate_validated_menu(
     history_block: str = "",
     history_recent: list | None = None,
     history_names: set[str] | None = None,
+    avoid_first: dict | None = None,
 ) -> tuple[str, list[str]]:
     """검증을 통과할 때까지(최대 max_retries회) 고쳐 만든다.
 
@@ -519,13 +557,14 @@ def generate_validated_menu(
             temperature=max(0.2, temperature - 0.25 * (attempt - 1)),
             closed_days=closed_days, pool=pool,
             correction="\n".join(f"- {e}" for e in best_errors or []),
-            previous=best_text,
+            previous=best_text, avoid_first=avoid_first,
             conditions=conditions, pool_only=pool_only, examples=examples,
             paused=paused, history_block=history_block, progress=progress,
         )
         vkw = dict(conditions=conditions, pool_only=pool_only,
                    history_recent=history_recent, history_names=history_names,
-                   year=year, month=month, closed_days=closed_days)
+                   year=year, month=month, closed_days=closed_days,
+                   avoid_first=avoid_first)
         errors = validate_menu(text, pool=pool, paused=paused, **vkw)
         if errors:
             # 모델이 못 맞춘 칸은 프로그램이 풀의 다른 메뉴로 직접 바꿔 넣는다
@@ -606,7 +645,8 @@ def validate_menu(text: str, conditions: list | None = None,
                   history_names: set[str] | None = None,
                   year: int | None = None, month: int | None = None,
                   closed_days: set[int] | None = None,
-                  culprits: list | None = None) -> list[str]:
+                  culprits: list | None = None,
+                  avoid_first: dict | None = None) -> list[str]:
     """규칙(형식) + 사용자 조건 + ‘추가 메뉴만’ + 일시정지 + 과거 기록 위반 목록.
 
     history_recent: history.recent_tail() 결과 [(상대일, 끼니, 메인, 날짜표기)].
@@ -614,6 +654,8 @@ def validate_menu(text: str, conditions: list | None = None,
     history_names: 과거에 실제로 쓴 메뉴 이름 집합('과거 메뉴만' 모드일 때만).
     year/month(+closed_days): 주면 달력과 대조한다 — 빠진 날짜·중복·틀린 요일 표기.
         (출력이 중간에 끊기거나 요일을 틀리게 적으면 다른 검사가 전부 통과해 버린다.)
+    avoid_first: {"중식": [메인…], "석식": […]} — 최근 달들이 시작한 메인. 이번 달 첫날
+        메인이 여기에 있으면 위반(매달 같은 메뉴로 시작하는 것을 막는다).
     culprits: 리스트를 주면 ‘다른 메뉴로 바꾸면 풀리는 칸’을 (끼니, 날짜표기, 메뉴) 로
         채워 준다(repair_menu 용). 형식 오류·빠진 날짜처럼 바꿔치기로 못 푸는 위반은 안 넣는다.
     빈 리스트 = 통과.
@@ -731,6 +773,21 @@ def validate_menu(text: str, conditions: list | None = None,
                         blame(m, m.main)
                         break
 
+    # (6-2) 달 첫날 메인 — 최근 달들과 같은 메인으로 시작하지 않는다
+    names = _first_day_names(avoid_first)
+    if names:
+        for section in ("중식", "석식"):
+            sec_meals = [m for m in meals if m.section == section and m.main]
+            if not sec_meals:
+                continue
+            m = min(sec_meals, key=lambda x: _day_index(x.date_label))
+            if any(cond_mod.name_matches(n, m.main) for n in names):
+                errors.append(
+                    f"[{section}] 첫날 {m.date_label} 메인 '{m.main}' 은(는) 최근 달들도 첫날에 낸 "
+                    f"메인입니다({', '.join(names)}). 다른 메인으로 시작하세요."
+                )
+                blame(m, m.main)
+
     # (7) ‘과거에 냈던 메뉴만 사용’ — 기록에 없는 이름은 전부 모아 한 번에 알린다
     if history_names:
         unknown: set[str] = set()
@@ -826,6 +883,7 @@ def repair_menu(text: str, pool: MenuPool | None = None,
                     "both", "lunch" if meal.section == "중식" else "dinner"):
                 continue
             out.append(n)
+        random.shuffle(out)       # 같은 횟수끼리는 무작위 — 늘 같은 메뉴로 바꿔 넣지 않게
         return sorted(out, key=lambda n: used.get(n, 0))     # 덜 나온 메뉴부터(다양성 유지)
 
     def try_slot(meal: MealLine, idx: int, options: list[str], cur):
@@ -955,6 +1013,8 @@ def main(argv: Iterable[str] | None = None) -> int:
         temperature=args.temperature, closed_days=closed_days,
         conditions=conds, paused=paused,
         history_block=hist_block, history_recent=hist_recent, history_names=hist_names,
+        avoid_first=(history.first_day_mains(args.year, args.month)
+                     if args.use_history != history.MODE_OFF else None),
         progress=lambda msg: print(f"… {msg}", file=sys.stderr),
     )
     print(text)

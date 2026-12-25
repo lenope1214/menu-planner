@@ -203,3 +203,11 @@ def test_배달과_주방이_한_파일에_있어도_한_달은_한_번만_센�
     assert history.import_xlsx(str(p)) == [(2026, 6, 2)]
     back = history.get_month(2026, 6)
     assert back.get(29, "중식") == LUNCH and back.get(30, "석식") == DINNER30
+
+
+def test_최근_달들이_시작한_메인을_알려준다():
+    md = _june()
+    history.save_month(md)
+    got = history.first_day_mains(2026, 7)
+    assert got["중식"] == [md.get(min(md.meals), "중식")[0]]
+    assert history.first_day_mains(2026, 6) == {"중식": [], "석식": []}    # 그 달 이전 기록만 본다
