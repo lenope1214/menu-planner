@@ -613,6 +613,7 @@ class MenuPlannerApp:
         hist_block = history.prompt_block(year, month, hmode)
         hist_recent = history.recent_tail(year, month) if hmode != history.MODE_OFF else None
         hist_names = history.all_names() or None if hmode == history.MODE_ONLY else None
+        avoid_first = self._avoid_first(year, month)
 
         self.cur_year, self.cur_month = year, month
         self._set_busy(True)
@@ -626,7 +627,7 @@ class MenuPlannerApp:
                     conditions=conds, pool_only=pool_only, examples=examples,
                     paused=paused,
                     history_block=hist_block, history_recent=hist_recent,
-                    history_names=hist_names,
+                    history_names=hist_names, avoid_first=avoid_first,
                     progress=lambda msg: self.root.after(0, self.var_status.set, msg),
                 )
                 self.root.after(0, self._on_done, text, errors)
@@ -634,6 +635,21 @@ class MenuPlannerApp:
                 self.root.after(0, self._on_error, str(e))
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _avoid_first(self, year: int, month: int) -> dict:
+        """이번 달 첫날에 피할 메인: 최근 기록 달들의 첫날 메인 + 지금 화면 식단표의 첫날 메인.
+
+        화면의 식단표까지 넣는 이유 — 마음에 안 들어 다시 만들 때 또 같은 메뉴로 시작하지 않게.
+        """
+        avoid = history.first_day_mains(year, month)
+        md = self.month_data
+        if md and not md.is_empty():
+            for sec in SECTIONS:
+                day = next((d for d in sorted(md.meals) if md.has_meal(d, sec)), None)
+                main = md.get(day, sec)[0] if day is not None else ""
+                if main and main not in avoid[sec]:
+                    avoid[sec].append(main)
+        return avoid
 
     def _on_done(self, text: str, errors: list[str]):
         self.month_data = layouts.build_month_data(text, self.cur_year, self.cur_month)

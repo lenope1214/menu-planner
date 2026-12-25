@@ -265,3 +265,52 @@ def test_모델이_못_맞춘_위반을_고쳐서_돌려준다(monkeypatch):
                                            paused=["꼬시래기무침"])
     assert errs == [] and "꼬시래기무침" not in out
     assert len(calls) == 1                                    # 다시 부탁할 필요 없이 한 번에 끝난다
+
+
+# ---- 달 첫날 메인: 매달 같은 메뉴로 시작하지 않는다 ----
+
+def test_최근_달들이_시작한_메인으로_또_시작하면_잡는다():
+    t = _full_month()
+    first = mp.parse_menu_text(t)[0].main
+    errs = mp.validate_menu(t, year=2026, month=7, avoid_first={"중식": [first], "석식": []})
+    # 점심 기록에서 온 이름이라도 첫날은 중식·석식 모두 피한다(저녁 첫날로 옮겨 가지 않게)
+    assert len(errs) == 2 and all("첫날" in e for e in errs)
+    # 첫날이 아닌 날에 나오는 건 괜찮다
+    other = next(m.main for m in mp.parse_menu_text(t) if m.main != first)
+    assert mp.validate_menu(t, year=2026, month=7, avoid_first={"중식": [other]}) == []
+
+
+def test_첫날_메인을_다른_메인으로_바꿔_넣는다():
+    t = _full_month()
+    first = mp.parse_menu_text(t)[0].main
+    avoid = {"중식": [first], "석식": [first]}
+    fixed, errs = mp.repair_menu(t, pool=_pool(), year=2026, month=7, avoid_first=avoid)
+    assert errs == []
+    meals = mp.parse_menu_text(fixed)
+    firsts = {m.section: m.main for m in meals if m.date_label.startswith("7/1(")}
+    assert firsts["중식"] != first and firsts["석식"] != first
+    # 첫날 말고는 그대로
+    assert [m.items for m in meals if not m.date_label.startswith("7/1(")] == \
+           [m.items for m in mp.parse_menu_text(t) if not m.date_label.startswith("7/1(")]
+
+
+def test_첫날_대체_메인이_매번_같지_않다():
+    t = _full_month()
+    first = mp.parse_menu_text(t)[0].main
+    seen = set()
+    for _ in range(12):
+        fixed, _errs = mp.repair_menu(t, pool=_pool(), year=2026, month=7,
+                                      avoid_first={"중식": [first]})
+        seen.add(mp.parse_menu_text(fixed)[0].main)
+    assert len(seen) >= 2 and first not in seen
+
+
+def test_피할_첫날_메인이_프롬프트에_실리고_풀_순서는_섞인다():
+    plan = mp.build_month_plan(2026, 7)
+    p = mp.build_user_prompt(plan, avoid_first={"중식": ["제육볶음"], "석식": []})
+    assert "달 첫날 메인" in p and "첫날 메인으로 쓰지 말 것: 제육볶음" in p
+    assert "달 첫날 메인" not in mp.build_user_prompt(plan, avoid_first={"중식": [], "석식": []})
+    pool = _pool()
+    orders = {tuple(d.name for d in mp.shuffled_pool(pool).mains) for _ in range(8)}
+    assert len(orders) > 1
+    assert sorted(d.name for d in mp.shuffled_pool(pool).mains) == sorted(d.name for d in pool.mains)
